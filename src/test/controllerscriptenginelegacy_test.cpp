@@ -5,12 +5,16 @@
 #include <QThread>
 #include <QtDebug>
 #include <memory>
+#include <vector>
 
 #include "control/controlobject.h"
 #include "control/controlpotmeter.h"
 #include "controllers/softtakeover.h"
+#include "mixer/playerinfo.h"
+#include "mixer/playermanager.h"
 #include "preferences/usersettings.h"
 #include "test/mixxxtest.h"
+#include "track/track.h"
 #include "util/color/colorpalette.h"
 #include "util/time.h"
 
@@ -67,6 +71,146 @@ class ControllerScriptEngineLegacyTest : public MixxxTest {
 
     ControllerScriptEngineLegacy* cEngine;
 };
+
+class ControllerScriptEngineLegacyTrackFileInfoTest : public ControllerScriptEngineLegacyTest {
+  protected:
+    void SetUp() override {
+        // MixxxTest does not own PlayerInfo. All its polling controls must
+        // exist before create(), and it must be destroyed before their cleanup.
+        addControl(QStringLiteral("[Master]"), QStringLiteral("crossfader"));
+        addControl(QStringLiteral("[App]"), QStringLiteral("num_decks"), 2);
+        addControl(QStringLiteral("[App]"), QStringLiteral("num_samplers"));
+        addControl(QStringLiteral("[App]"), QStringLiteral("num_preview_decks"));
+        for (int deck = 0; deck < 2; ++deck) {
+            for (const auto* name : {"play", "pregain", "volume", "orientation"}) {
+                addControl(PlayerManager::groupForDeck(deck), QString::fromLatin1(name));
+            }
+        }
+        PlayerInfo::create();
+        ControllerScriptEngineLegacyTest::SetUp();
+    }
+
+    void TearDown() override {
+        ControllerScriptEngineLegacyTest::TearDown();
+        PlayerInfo::destroy();
+        m_controls.clear();
+    }
+
+    QJSValue fileInfo() {
+        const auto info = evaluate(QStringLiteral("engine.getTrackFileInfo('[Channel1]')"));
+        EXPECT_FALSE(info.isError());
+        return info;
+    }
+
+    void registerTrack(const TrackPointer& pTrack) {
+        PlayerInfo::instance().setTrackInfo(QStringLiteral("[Channel1]"), pTrack);
+    }
+
+  private:
+    void addControl(const QString& group, const QString& name, double value = 0) {
+        auto pControl = std::make_unique<ControlObject>(ConfigKey(group, name));
+        pControl->set(value);
+        m_controls.push_back(std::move(pControl));
+    }
+
+    std::vector<std::unique_ptr<ControlObject>> m_controls;
+};
+
+TEST_F(ControllerScriptEngineLegacyTrackFileInfoTest, EmptyAndInvalidGroups) {
+    const auto pTrack = Track::newTemporary(getTestDataDir(), QStringLiteral("hidden.wav"));
+    // Even a registered non-deck or unconfigured deck must not expose a file.
+    for (const auto* group : {"[Sampler1]", "[PreviewDeck1]", "[Master]", "[Channel3]"}) {
+        PlayerInfo::instance().setTrackInfo(QString::fromLatin1(group), pTrack);
+    }
+    const auto result = evaluate(QStringLiteral(R"(
+        ["", "[Invalid]", "[Master]", "[Sampler1]", "[PreviewDeck1]",
+         "[Channel0]", "[Channel01]", "[Channel-1]", "[Channel3]",
+         "[Channel999999999999999999999]", "[Channel1]", "[Channel2]"].every(
+            function(group) {
+                var info = engine.getTrackFileInfo(group);
+                return Object.keys(info).sort().join(",") === "generation,path,trackId" &&
+                    info.path === "" && info.trackId === "" &&
+                    typeof info.generation === "number" && info.generation === 0;
+            })
+    )"));
+    ASSERT_FALSE(result.isError());
+    EXPECT_TRUE(result.toBool());
+    registerTrack(TrackPointer());
+    EXPECT_EQ(0, fileInfo().property(QStringLiteral("generation")).toInt());
+}
+
+TEST_F(ControllerScriptEngineLegacyTrackFileInfoTest, UnicodePathAndLibraryId) {
+    const auto path = getTestDataDir().filePath(
+            QString::fromUtf8("música 日本語 🎵 spaced 'track'.wav"));
+    const auto pTrack = Track::newDummy(path, TrackId(QVariant(123456789)));
+    registerTrack(pTrack);
+    const auto info = fileInfo();
+    ASSERT_FALSE(info.isError());
+    ASSERT_TRUE(info.isObject());
+    EXPECT_TRUE(info.property(QStringLiteral("path")).isString());
+    EXPECT_EQ(path, info.property(QStringLiteral("path")).toString());
+    EXPECT_TRUE(QFileInfo(info.property(QStringLiteral("path")).toString()).isAbsolute());
+    EXPECT_TRUE(info.property(QStringLiteral("trackId")).isString());
+    EXPECT_EQ(QStringLiteral("123456789"), info.property(QStringLiteral("trackId")).toString());
+    EXPECT_EQ(1, info.property(QStringLiteral("generation")).toInt());
+}
+
+TEST_F(ControllerScriptEngineLegacyTrackFileInfoTest, MetadataAndSamePointerKeepGeneration) {
+    const auto pTrack = Track::newTemporary(getTestDataDir(), QStringLiteral("track.wav"));
+    registerTrack(pTrack);
+    const auto before = fileInfo().toVariant().toMap();
+    EXPECT_EQ(QString(), before.value(QStringLiteral("trackId")).toString());
+    pTrack->setTitle(QStringLiteral("Edited title"));
+    pTrack->setArtist(QStringLiteral("Edited artist"));
+    pTrack->setDuration(123.0);
+    EXPECT_EQ(before, fileInfo().toVariant().toMap());
+    registerTrack(pTrack);
+    EXPECT_EQ(before, fileInfo().toVariant().toMap());
+    EXPECT_EQ(0, evaluate(QStringLiteral(
+            "engine.getTrackFileInfo('[Channel2]').generation")).toInt());
+}
+
+TEST_F(ControllerScriptEngineLegacyTrackFileInfoTest, ChangedSourceWithSameMetadata) {
+    const auto first = Track::newTemporary(getTestDataDir(), QStringLiteral("first.wav"));
+    const auto second = Track::newDummy(
+            getTestDataDir().filePath(QStringLiteral("second.wav")), TrackId(QVariant(42)));
+    for (const auto& pTrack : {first, second}) {
+        pTrack->setTitle(QStringLiteral("Same title"));
+        pTrack->setArtist(QStringLiteral("Same artist"));
+        pTrack->setDuration(180.0);
+    }
+    registerTrack(first);
+    const auto before = fileInfo();
+    registerTrack(second);
+    const auto after = fileInfo();
+    EXPECT_EQ(second->getLocation(), after.property(QStringLiteral("path")).toString());
+    EXPECT_NE(before.property(QStringLiteral("path")).toString(),
+            after.property(QStringLiteral("path")).toString());
+    EXPECT_EQ(QStringLiteral("42"), after.property(QStringLiteral("trackId")).toString());
+    EXPECT_EQ(2, after.property(QStringLiteral("generation")).toInt());
+    // Previously returned values are snapshots, not live Track objects.
+    EXPECT_EQ(1, before.property(QStringLiteral("generation")).toInt());
+}
+
+TEST_F(ControllerScriptEngineLegacyTrackFileInfoTest, UnloadReloadSameTrack) {
+    const auto pTrack = Track::newDummy(
+            getTestDataDir().filePath(QStringLiteral("track.wav")), TrackId(QVariant(42)));
+    registerTrack(pTrack);
+    EXPECT_EQ(1, fileInfo().property(QStringLiteral("generation")).toInt());
+    registerTrack(TrackPointer());
+    const auto unloaded = fileInfo();
+    EXPECT_EQ(QString(), unloaded.property(QStringLiteral("path")).toString());
+    EXPECT_EQ(QString(), unloaded.property(QStringLiteral("trackId")).toString());
+    EXPECT_EQ(2, unloaded.property(QStringLiteral("generation")).toInt());
+    registerTrack(TrackPointer());
+    EXPECT_EQ(2, fileInfo().property(QStringLiteral("generation")).toInt());
+    registerTrack(pTrack);
+    const auto reloaded = fileInfo();
+    EXPECT_EQ(pTrack->getLocation(), reloaded.property(QStringLiteral("path")).toString());
+    EXPECT_EQ(QStringLiteral("42"), reloaded.property(QStringLiteral("trackId")).toString());
+    EXPECT_EQ(3, reloaded.property(QStringLiteral("generation")).toInt());
+    EXPECT_LE(reloaded.property(QStringLiteral("generation")).toInt(), 268435455);
+}
 
 // Timers only fire via the event loop. Check the state right after evaluating the
 // script and don't call processEvents() before, because a stalled CI runner

@@ -11,6 +11,7 @@
 namespace {
 
 constexpr int kPlayingDeckUpdateIntervalMillis = 2000;
+constexpr int kTrackGenerationMask = (1 << 28) - 1;
 
 PlayerInfo* s_pPlayerInfo = nullptr;
 
@@ -60,11 +61,52 @@ TrackPointer PlayerInfo::getTrackInfo(const QString& group) {
     return m_loadedTrackMap.value(group);
 }
 
+QVariantMap PlayerInfo::getTrackFileInfo(const QString& group) const {
+    const auto locker = lockMutex(&m_mutex);
+    QVariantMap info{
+            {QStringLiteral("path"), QString()},
+            {QStringLiteral("trackId"), QString()},
+            {QStringLiteral("generation"), 0}};
+
+    // Compare canonical names rather than parsing arbitrary script input.
+    // This also rejects zero, leading zeros, overflow and non-deck groups.
+    bool validDeck = false;
+    for (int i = 0; i < numDecks(); ++i) {
+        if (group == PlayerManager::groupForDeck(i)) {
+            validDeck = true;
+            break;
+        }
+    }
+    if (!validDeck) {
+        return info;
+    }
+
+    info[QStringLiteral("generation")] = m_trackGenerationMap.value(group);
+    const auto pTrack = m_loadedTrackMap.value(group);
+    if (pTrack) {
+        info[QStringLiteral("path")] = pTrack->getLocation();
+        const auto trackId = pTrack->getId();
+        if (trackId.isValid()) {
+            info[QStringLiteral("trackId")] = trackId.toString();
+        }
+    }
+    return info;
+}
+
 void PlayerInfo::setTrackInfo(const QString& group, const TrackPointer& pTrack) {
     TrackPointer pOld;
     { // Scope
         const auto locker = lockMutex(&m_mutex);
         pOld = m_loadedTrackMap.value(group);
+        if (pOld != pTrack) {
+            int generation = (m_trackGenerationMap.value(group) + 1) &
+                    kTrackGenerationMask;
+            // Reserve zero for groups that have never loaded a track.
+            if (generation == 0) {
+                generation = 1;
+            }
+            m_trackGenerationMap.insert(group, generation);
+        }
         m_loadedTrackMap.insert(group, pTrack);
     }
     emit trackChanged(group, pTrack, pOld);

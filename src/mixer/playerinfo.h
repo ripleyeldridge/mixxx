@@ -5,6 +5,7 @@
 #include <QMap>
 #include <QMutex>
 #include <QObject>
+#include <QVariantMap>
 
 #include "control/pollingcontrolproxy.h"
 #include "track/track_decl.h"
@@ -16,6 +17,9 @@ class PlayerInfo : public QObject {
     static PlayerInfo& instance();
     static void destroy();
     TrackPointer getTrackInfo(const QString& group);
+    // Returns file identity and lifecycle generation from one registry snapshot.
+    // Only configured deck groups are exposed; no Track pointers escape.
+    QVariantMap getTrackFileInfo(const QString& group) const;
     void setTrackInfo(const QString& group, const TrackPointer& trackInfoObj);
     TrackPointer getCurrentPlayingTrack();
     int getCurrentPlayingDeck();
@@ -66,6 +70,8 @@ class PlayerInfo : public QObject {
 
     // QMap is faster than QHash for small count of elements < 50
     QMap<QString, TrackPointer> m_loadedTrackMap;
+    // Retained on unload so a reload of the same Track is distinguishable.
+    QMap<QString, int> m_trackGenerationMap;
     QAtomicInt m_currentlyPlayingDeck;
     QList<DeckControls*> m_deckControlList;
 

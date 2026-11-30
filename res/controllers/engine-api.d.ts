@@ -45,6 +45,30 @@ declare namespace engine {
      */
     function getSetting(name: string): SettingValue | undefined;
 
+    interface TrackFileInfo {
+        /** Absolute loaded file path, preserving Unicode and spaces; empty when unloaded or invalid. */
+        path: string;
+        /** Decimal library ID as a string; empty for an invalid ID, unloaded deck or invalid group. */
+        trackId: string;
+        /**
+         * Per-deck registry lifecycle counter in 0..268435455. Zero means never loaded.
+         * Changes on track pointer changes and unload/reload, even for the same track.
+         * Wraps at 2^28, skipping zero; metadata edits and redundant registrations do not change it.
+         * An unloaded deck retains its generation; an invalid group returns zero.
+         * This is a session-local token, not a persistent or globally unique track identifier.
+         */
+        generation: number;
+    }
+
+    /**
+     * Returns one snapshot of the loaded file identity, without exposing a Track object.
+     * Artist, title and duration are not used as identity.
+     * Invalid groups and unloaded decks return empty path/trackId without throwing.
+     *
+     * @param group Configured deck group, e.g. "[Channel1]"; samplers and preview decks are not exposed.
+     */
+    function getTrackFileInfo(group: string): TrackFileInfo;
+
     /**
      * Gets the control value
      *

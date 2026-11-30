@@ -6,6 +6,7 @@
 #include "control/controlobjectscript.h"
 #include "controllers/scripting/legacy/controllerscriptenginelegacy.h"
 #include "controllers/scripting/legacy/scriptconnectionjsproxy.h"
+#include "mixer/playerinfo.h"
 #include "mixer/playermanager.h"
 #include "moc_controllerscriptinterfacelegacy.cpp"
 #include "util/fpclassify.h"
@@ -131,6 +132,10 @@ QJSValue ControllerScriptInterfaceLegacy::getSetting(const QString& name) {
                         .arg(name));
         return QJSValue::UndefinedValue;
     }
+}
+
+QVariantMap ControllerScriptInterfaceLegacy::getTrackFileInfo(const QString& group) {
+    return PlayerInfo::instance().getTrackFileInfo(group);
 }
 
 double ControllerScriptInterfaceLegacy::getValue(const QString& group, const QString& name) {
