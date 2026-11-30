@@ -69,6 +69,30 @@ declare namespace engine {
      */
     function getTrackFileInfo(group: string): TrackFileInfo;
 
+    interface TrackMetadata extends TrackFileInfo {
+        /** Track artist tag, or empty when missing, unloaded or invalid. */
+        artist: string;
+        /** Track title tag, or empty when missing, unloaded or invalid. */
+        title: string;
+        /** Album title tag, or empty when missing, unloaded or invalid. */
+        album: string;
+        /** Raw year/release-date tag as a string, or empty when missing, unloaded or invalid. */
+        year: string;
+    }
+
+    /**
+     * Returns one read-only snapshot with exactly path, trackId, generation,
+     * artist, title, album and year. Identity has the same meaning as in
+     * {@link engine.getTrackFileInfo}; all four tags are copied together.
+     * Metadata edits appear in subsequent snapshots without changing generation
+     * or mutating earlier snapshots. Tags are not used as track identity.
+     * Invalid groups and unloaded decks return empty strings without throwing;
+     * unloaded decks retain their lifecycle generation, invalid groups return zero.
+     *
+     * @param group Configured deck group, e.g. "[Channel1]"; excludes samplers and preview decks.
+     */
+    function getTrackMetadata(group: string): TrackMetadata;
+
     /**
      * Gets the control value
      *

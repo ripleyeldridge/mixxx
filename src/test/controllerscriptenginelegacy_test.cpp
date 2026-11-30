@@ -212,6 +212,139 @@ TEST_F(ControllerScriptEngineLegacyTrackFileInfoTest, UnloadReloadSameTrack) {
     EXPECT_LE(reloaded.property(QStringLiteral("generation")).toInt(), 268435455);
 }
 
+class ControllerScriptEngineLegacyTrackMetadataTest
+        : public ControllerScriptEngineLegacyTrackFileInfoTest {
+  protected:
+    QJSValue trackMetadata() {
+        const auto info = evaluate(QStringLiteral("engine.getTrackMetadata('[Channel1]')"));
+        EXPECT_FALSE(info.isError());
+        EXPECT_TRUE(info.isObject());
+        return info;
+    }
+
+    static void setTags(const TrackPointer& pTrack) {
+        pTrack->setArtist(QString::fromUtf8("Björk 日本語"));
+        pTrack->setTitle(QString::fromUtf8("Canción 'live' 🎵"));
+        pTrack->setAlbum(QString::fromUtf8("Álbum / 世界"));
+        pTrack->setYear(QStringLiteral("2026-11-30"));
+    }
+
+    void expectIdentity(const QJSValue& metadata, const QVariantMap& identity) {
+        ASSERT_EQ(3, identity.size());
+        for (auto it = identity.constBegin(); it != identity.constEnd(); ++it) {
+            EXPECT_EQ(it.value(), metadata.property(it.key()).toVariant());
+        }
+    }
+
+    void expectEmptyTags(const QJSValue& metadata) {
+        for (const auto* tag : {"artist", "title", "album", "year"}) {
+            const auto value = metadata.property(QString::fromLatin1(tag));
+            EXPECT_TRUE(value.isString());
+            EXPECT_EQ(QString(), value.toString());
+        }
+    }
+};
+
+TEST_F(ControllerScriptEngineLegacyTrackMetadataTest, EmptyAndInvalidGroups) {
+    const auto pTrack = Track::newTemporary(getTestDataDir(), QStringLiteral("hidden.wav"));
+    setTags(pTrack);
+    for (const auto* group : {"[Sampler1]", "[PreviewDeck1]", "[Master]", "[Channel3]"}) {
+        PlayerInfo::instance().setTrackInfo(QString::fromLatin1(group), pTrack);
+    }
+    const auto result = evaluate(QStringLiteral(R"(
+        ["", "[Invalid]", "[Master]", "[Sampler1]", "[PreviewDeck1]",
+         "[Channel0]", "[Channel01]", "[Channel-1]", "[Channel3]",
+         "[Channel999999999999999999999]", "[Channel1]", "[Channel2]"].every(
+            function(group) {
+                var info = engine.getTrackMetadata(group);
+                return Object.keys(info).sort().join(",") ===
+                        "album,artist,generation,path,title,trackId,year" &&
+                    ["path", "trackId", "artist", "title", "album", "year"].every(
+                        function(key) { return info[key] === ""; }) &&
+                    typeof info.generation === "number" && info.generation === 0;
+            })
+    )"));
+    ASSERT_FALSE(result.isError());
+    EXPECT_TRUE(result.toBool());
+}
+
+TEST_F(ControllerScriptEngineLegacyTrackMetadataTest, UnicodeTagsAndExactFileIdentity) {
+    const auto pTrack = Track::newDummy(
+            getTestDataDir().filePath(QString::fromUtf8("音楽 spaced.wav")),
+            TrackId(QVariant(42)));
+    setTags(pTrack);
+    registerTrack(pTrack);
+    const auto info = trackMetadata();
+    ASSERT_EQ(7, info.toVariant().toMap().size());
+    expectIdentity(info, fileInfo().toVariant().toMap());
+    for (const auto* tag : {"artist", "title", "album", "year"}) {
+        EXPECT_TRUE(info.property(QString::fromLatin1(tag)).isString());
+    }
+    EXPECT_EQ(QString::fromUtf8("Björk 日本語"), info.property(QStringLiteral("artist")).toString());
+    EXPECT_EQ(QString::fromUtf8("Canción 'live' 🎵"), info.property(QStringLiteral("title")).toString());
+    EXPECT_EQ(QString::fromUtf8("Álbum / 世界"), info.property(QStringLiteral("album")).toString());
+    EXPECT_EQ(QStringLiteral("2026-11-30"), info.property(QStringLiteral("year")).toString());
+}
+
+TEST_F(ControllerScriptEngineLegacyTrackMetadataTest, EditsPreserveIdentityAndEarlierSnapshot) {
+    const auto pTrack = Track::newDummy(
+            getTestDataDir().filePath(QStringLiteral("track.wav")), TrackId(QVariant(42)));
+    setTags(pTrack);
+    registerTrack(pTrack);
+    const auto identity = fileInfo().toVariant().toMap();
+    const auto before = trackMetadata();
+    const auto original = before.toVariant().toMap();
+    pTrack->setArtist(QStringLiteral("Edited artist"));
+    pTrack->setTitle(QStringLiteral("Edited title"));
+    pTrack->setAlbum(QStringLiteral("Edited album"));
+    pTrack->setYear(QStringLiteral("Unspecified / live"));
+    const auto after = trackMetadata();
+    expectIdentity(after, identity);
+    EXPECT_EQ(identity, fileInfo().toVariant().toMap());
+    EXPECT_EQ(QStringLiteral("Edited artist"), after.property(QStringLiteral("artist")).toString());
+    EXPECT_EQ(QStringLiteral("Edited title"), after.property(QStringLiteral("title")).toString());
+    EXPECT_EQ(QStringLiteral("Edited album"), after.property(QStringLiteral("album")).toString());
+    EXPECT_EQ(QStringLiteral("Unspecified / live"), after.property(QStringLiteral("year")).toString());
+    EXPECT_EQ(original, before.toVariant().toMap());
+    registerTrack(pTrack);
+    EXPECT_EQ(after.toVariant().toMap(), trackMetadata().toVariant().toMap());
+}
+
+TEST_F(ControllerScriptEngineLegacyTrackMetadataTest, UnloadClearsTagsAndRetainsLifecycle) {
+    const auto pTrack = Track::newTemporary(getTestDataDir(), QStringLiteral("track.wav"));
+    setTags(pTrack);
+    registerTrack(pTrack);
+    const auto before = trackMetadata();
+    registerTrack(TrackPointer());
+    const auto unloaded = trackMetadata();
+    ASSERT_EQ(7, unloaded.toVariant().toMap().size());
+    expectEmptyTags(unloaded);
+    expectIdentity(unloaded, fileInfo().toVariant().toMap());
+    EXPECT_EQ(QString(), unloaded.property(QStringLiteral("path")).toString());
+    EXPECT_EQ(QString(), unloaded.property(QStringLiteral("trackId")).toString());
+    EXPECT_EQ(2, unloaded.property(QStringLiteral("generation")).toInt());
+    EXPECT_EQ(QString::fromUtf8("Björk 日本語"), before.property(QStringLiteral("artist")).toString());
+}
+
+TEST_F(ControllerScriptEngineLegacyTrackMetadataTest, ReplacementDoesNotInheritTags) {
+    const auto first = Track::newTemporary(getTestDataDir(), QStringLiteral("first.wav"));
+    setTags(first);
+    registerTrack(first);
+    const auto second = Track::newTemporary(getTestDataDir(), QStringLiteral("second.wav"));
+    second->setTitle(QStringLiteral("Replacement"));
+    registerTrack(second);
+    const auto replaced = trackMetadata();
+    EXPECT_EQ(second->getLocation(), replaced.property(QStringLiteral("path")).toString());
+    EXPECT_EQ(QString(), replaced.property(QStringLiteral("trackId")).toString());
+    EXPECT_EQ(2, replaced.property(QStringLiteral("generation")).toInt());
+    EXPECT_EQ(QStringLiteral("Replacement"), replaced.property(QStringLiteral("title")).toString());
+    for (const auto* tag : {"artist", "album", "year"}) {
+        EXPECT_EQ(QString(), replaced.property(QString::fromLatin1(tag)).toString());
+    }
+    second->setTitle(QString());
+    expectEmptyTags(trackMetadata());
+}
+
 // Timers only fire via the event loop. Check the state right after evaluating the
 // script and don't call processEvents() before, because a stalled CI runner
 // could fire the timer early.

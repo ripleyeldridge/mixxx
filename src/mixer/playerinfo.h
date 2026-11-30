@@ -20,6 +20,8 @@ class PlayerInfo : public QObject {
     // Returns file identity and lifecycle generation from one registry snapshot.
     // Only configured deck groups are exposed; no Track pointers escape.
     QVariantMap getTrackFileInfo(const QString& group) const;
+    // Includes file identity and one copy of the loaded Track's display tags.
+    QVariantMap getTrackMetadata(const QString& group) const;
     void setTrackInfo(const QString& group, const TrackPointer& trackInfoObj);
     TrackPointer getCurrentPlayingTrack();
     int getCurrentPlayingDeck();
@@ -57,6 +59,8 @@ class PlayerInfo : public QObject {
     void timerEvent(QTimerEvent* pTimerEvent) override;
     void updateCurrentPlayingDeck();
     DeckControls* getDeckControls(int i);
+    // Acquires m_mutex once for either public snapshot API.
+    QVariantMap getTrackSnapshot(const QString& group, bool includeMetadata) const;
 
     PlayerInfo();
     ~PlayerInfo() override;

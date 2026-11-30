@@ -62,11 +62,25 @@ TrackPointer PlayerInfo::getTrackInfo(const QString& group) {
 }
 
 QVariantMap PlayerInfo::getTrackFileInfo(const QString& group) const {
+    return getTrackSnapshot(group, false);
+}
+
+QVariantMap PlayerInfo::getTrackMetadata(const QString& group) const {
+    return getTrackSnapshot(group, true);
+}
+
+QVariantMap PlayerInfo::getTrackSnapshot(const QString& group, bool includeMetadata) const {
     const auto locker = lockMutex(&m_mutex);
     QVariantMap info{
             {QStringLiteral("path"), QString()},
             {QStringLiteral("trackId"), QString()},
             {QStringLiteral("generation"), 0}};
+    if (includeMetadata) {
+        info.insert(QStringLiteral("artist"), QString());
+        info.insert(QStringLiteral("title"), QString());
+        info.insert(QStringLiteral("album"), QString());
+        info.insert(QStringLiteral("year"), QString());
+    }
 
     // Compare canonical names rather than parsing arbitrary script input.
     // This also rejects zero, leading zeros, overflow and non-deck groups.
@@ -88,6 +102,16 @@ QVariantMap PlayerInfo::getTrackFileInfo(const QString& group) const {
         const auto trackId = pTrack->getId();
         if (trackId.isValid()) {
             info[QStringLiteral("trackId")] = trackId.toString();
+        }
+        if (includeMetadata) {
+            // Copy tags together under Track's lock while the registry still
+            // identifies this same loaded Track and lifecycle generation.
+            const auto metadata = pTrack->getMetadata();
+            const auto& trackInfo = metadata.getTrackInfo();
+            info[QStringLiteral("artist")] = trackInfo.getArtist();
+            info[QStringLiteral("title")] = trackInfo.getTitle();
+            info[QStringLiteral("album")] = metadata.getAlbumInfo().getTitle();
+            info[QStringLiteral("year")] = trackInfo.getYear();
         }
     }
     return info;

@@ -138,6 +138,10 @@ QVariantMap ControllerScriptInterfaceLegacy::getTrackFileInfo(const QString& gro
     return PlayerInfo::instance().getTrackFileInfo(group);
 }
 
+QVariantMap ControllerScriptInterfaceLegacy::getTrackMetadata(const QString& group) {
+    return PlayerInfo::instance().getTrackMetadata(group);
+}
+
 double ControllerScriptInterfaceLegacy::getValue(const QString& group, const QString& name) {
     ControlObjectScript* coScript = getControlObjectScript(group, name);
     if (coScript == nullptr) {
